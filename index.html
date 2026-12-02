@@ -759,7 +759,7 @@ const builderLibrary=el('builderLibrary'),libraryViewport=el('stageViewport'),li
 function sizeBuilderLibrary(){
  if(stageExpanded||document.fullscreenElement===presentationStage)return;
  const field=libraryViewport.getBoundingClientRect?.();
- const cards=el('workspace').dataset.libraryView==='card'?libraryCardStage.getBoundingClientRect?.():null;
+ const cards=libraryCardStage.getBoundingClientRect?.();
  const height=(cards?.height?cards.bottom:field?.bottom)-field?.top;
  if(Number.isFinite(height)&&height>0)builderLibrary.style.setProperty('--builder-library-height',height+'px');
 }
