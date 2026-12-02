@@ -487,42 +487,96 @@ function fitsSeam(a,p,i,scene,ignore=-1){
  return !scene.some((b,j)=>j!==ignore&&j!==i&&b&&overlapsCore(box,b.box));
 }
 function sceneGeometry(){return items.map(q=>{const g=geometry(q);return g?{g,box:coreAt(g,q.x,q.y)}:null;});}
+const joinedDistance=1.75;
+function hasSeam(g,p,neighbor,q,edges=null){
+ const a=coreAt(g,p.x,p.y),b=neighbor.box;
+ if(a[1]+2<b[0]||b[1]+2<a[0]||a[3]+2<b[2]||b[3]+2<a[2]||overlapsCore(a,b))return false;
+ for(const c of seamCandidates(g,neighbor.g,q)){
+  if((!edges||edges.includes(c.edge))&&Math.hypot(c.x-p.x,c.y-p.y)<=joinedDistance)return true;
+ }
+ return false;
+}
+function extraSeams(g,p,scene,anchor,ignore=-1){
+ let count=0;
+ for(let j=0;j<scene.length;j++){
+  if(j===anchor||j===ignore||!scene[j])continue;
+  if(hasSeam(g,p,scene[j],items[j]))count++;
+  if(count>=2)break;
+ }
+ return count;
+}
 function dragMembers(index){
+ if(!el('snap').checked)return [index];
  const scene=sceneGeometry();if(!scene[index])return [index];
- const found=new Set([index]),todo=[index];
+ const found=new Set([index]),todo=[index],origin=scene[index].box;
  while(todo.length){
   const i=todo.pop(),a=scene[i];
   for(let j=0;j<scene.length;j++){
-   const b=scene[j];if(found.has(j)||!b)continue;const [l,r,t,d]=a.box,[L,R,T,D]=b.box;
-   if(r+2<L||R+2<l||d+2<T||D+2<t||overlapsCore(a.box,b.box))continue;
-   const q=items[j];let linked=false;
-   for(const c of seamCandidates(b.g,a.g,items[i])){if(Math.hypot(c.x-q.x,c.y-q.y)<=1.25){linked=true;break;}}
-   if(!linked)for(const c of seamCandidates(a.g,b.g,q)){if(Math.hypot(c.x-items[i].x,c.y-items[i].y)<=1.25){linked=true;break;}}
-   if(linked){found.add(j);todo.push(j);}
+   const b=scene[j];if(found.has(j)||!b)continue;
+   // Follow downstream seams only: the candidate's left/top or parent's right/bottom.
+   if(b.box[0]<origin[0]-2||b.box[2]<origin[2]-2)continue;
+   if(hasSeam(b.g,items[j],a,items[i],[0,2])||hasSeam(a.g,items[i],b,items[j],[1,3])){found.add(j);todo.push(j);}
   }
  }
- const ordered=[...found].sort((i,j)=>{const a=scene[i].box,b=scene[j].box;return Math.abs(a[0]-b[0])>.75?a[0]-b[0]:a[2]-b[2]||i-j;});
- return ordered[0]===index?ordered:[index];
+ return [...found];
 }
 function makeDragGroup(index){
  const pieces=dragMembers(index).map(i=>{const p=items[i];let [w,h]=size(p);if(p.r%180)[w,h]=[h,w];return {i,x:p.x,y:p.y,w,h};});
  if(pieces.length<2)return null;
- return {pieces,minX:-Math.min(...pieces.map(p=>p.x-p.w/2)),maxX:W-Math.max(...pieces.map(p=>p.x+p.w/2)),minY:-Math.min(...pieces.map(p=>p.y-p.h/2)),maxY:H-Math.max(...pieces.map(p=>p.y+p.h/2))};
+ const moving=new Set(pieces.map(p=>p.i));
+ const stationary=sceneGeometry().flatMap((s,i)=>s&&!moving.has(i)?[{...s,q:items[i]}]:[]);
+ for(const p of pieces)p.g=geometry(items[p.i]);
+ return {pieces,stationary,minX:-Math.min(...pieces.map(p=>p.x-p.w/2)),maxX:W-Math.max(...pieces.map(p=>p.x+p.w/2)),minY:-Math.min(...pieces.map(p=>p.y-p.h/2)),maxY:H-Math.max(...pieces.map(p=>p.y+p.h/2))};
+}
+function snapTolerance(){return Math.min(27,Math.max(8,31*W/surface.getBoundingClientRect().width));}
+function alignDragGroup(group,dx,dy){
+ const tol=snapTolerance(), {pieces,stationary}=group;
+ let best=null;
+ const examined=new Set();
+ for(const p of pieces){
+  if(!p.g)continue;
+  const free=coreAt(p.g,p.x+dx,p.y+dy);
+  for(const n of stationary){
+   const b=n.box;
+   if(free[1]+tol+2<b[0]||b[1]+tol+2<free[0]||free[3]+tol+2<b[2]||b[3]+tol+2<free[2])continue;
+   for(const c of seamCandidates(p.g,n.g,n.q)){
+    const x=c.x-p.x,y=c.y-p.y,d=Math.hypot(x-dx,y-dy);
+    if(d>tol||x<group.minX-.001||x>group.maxX+.001||y<group.minY-.001||y>group.maxY+.001)continue;
+    const key=x.toFixed(4)+':'+y.toFixed(4);if(examined.has(key))continue;examined.add(key);
+    let contacts=0,overlap=false;
+    for(const m of pieces){
+     if(!m.g)continue;
+     const target={x:m.x+x,y:m.y+y},box=coreAt(m.g,target.x,target.y);
+     for(const fixed of stationary){
+      if(overlapsCore(box,fixed.box)){overlap=true;break;}
+      if(hasSeam(m.g,target,fixed,fixed.q))contacts++;
+     }
+     if(overlap)break;
+    }
+    if(overlap||!contacts)continue;
+    const score=d+c.loss*3-Math.min(3,contacts-1)*9;
+    if(!best||score<best.score)best={score,x,y};
+   }
+  }
+ }
+ return best;
 }
 function moveDragGroup(group,dx,dy){
  dx=Math.max(Math.min(0,group.minX),Math.min(Math.max(0,group.maxX),dx));
  dy=Math.max(Math.min(0,group.minY),Math.min(Math.max(0,group.maxY),dy));
- for(const p of group.pieces){items[p.i].x=p.x+dx;items[p.i].y=p.y+dy;}
+ const snap=el('snap').checked?alignDragGroup(group,dx,dy):null;
+ for(const p of group.pieces){items[p.i].x=p.x+(snap?.x??dx);items[p.i].y=p.y+(snap?.y??dy);}
+ area.classList.toggle('snap-engaged',!!snap);
 }
 function alignPiece(p,x,y,ignore,sticky){
  if(!el('snap').checked)return [x,y];const a=geometry(p);if(!a)return [x,y];
- const tol=Math.min(27,Math.max(8,31*W/surface.getBoundingClientRect().width));let best=null;
+ const tol=snapTolerance();let best=null;
  if(sticky&&Math.hypot(sticky[0]-x,sticky[1]-y)<=tol*1.24)return sticky;
  const scene=sceneGeometry();
  for(let i=0;i<scene.length;i++){if(i===ignore||!scene[i])continue;
   for(const c of seamCandidates(a,scene[i].g,items[i])){
    const d=Math.hypot(c.x-x,c.y-y);if(d>tol||!fitsSeam(a,c,i,scene,ignore))continue;
-   const score=d+c.loss*3;if(!best||score<best.score)best={score,c};
+   const score=d+c.loss*3-extraSeams(a,c,scene,i,ignore)*9;if(!best||score<best.score)best={score,c};
   }
  }
  return best?[best.c.x,best.c.y]:[x,y];
@@ -569,7 +623,7 @@ function autoJoin(p,mode){
      const priority=i!==anchor?3:c.edge===forward&&inRow?0:c.edge===2?1:2;
      const alignment=c.edge===2?Math.abs(box[direction===1?1:0]-prev[direction===1?1:0]):Math.abs(box[2]-prev[2]);
      score=priority*1000+(r===p.r?0:9)+alignment*2+c.loss-neighborContact(box,scene,i)*.23;
-    }else score=Math.hypot(c.x-p.x,c.y-p.y)+(r===p.r?0:7)+c.loss*2-neighborContact(coreAt(a,c.x,c.y),scene,i)*.08;
+    }else score=Math.hypot(c.x-p.x,c.y-p.y)+(r===p.r?0:7)+c.loss*2-extraSeams(a,c,scene,i)*12;
     if(!best||score<best.score)best={score,x:c.x,y:c.y,r};
    }
   }
