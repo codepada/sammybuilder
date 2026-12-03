@@ -1111,6 +1111,7 @@ const rawGroups=window.SAMMY_CARD_GROUPS;
 const program=rawGroups.find(g=>g.id==='program').cards;
 const movement=rawGroups.find(g=>g.id==='movement').cards;
 const START='program-start',END='program-end';
+const MAX_PROGRAM_CARDS=30,LEGACY_PROJECT_CARD_LIMIT=300;
 const MAIN_RESUME_PAUSE=1000,MAIN_CARD_PREVIEW=450;
 const isFunctionFlag=id=>/^program-(red|green|blue)-function-start$/.test(id||'');
 const isFlag=id=>id===START||id==='condition-if'||isFunctionFlag(id);
@@ -1306,13 +1307,15 @@ exportButton.onclick=()=>{
    const decoded=new Map(await Promise.all([...new Set(cards)].map(async id=>{
     const pic=new Image();pic.src=window.SAMMY_CARD_EXPORT_IMAGES[id];await pic.decode();return [id,pic];
    })));
-   const columns=Math.min(cards.length,12),rows=Math.ceil(cards.length/columns),
-    cell=268,gap=8,pad=12,width=columns*(cell+gap)-gap+2*pad,height=rows*(cell+gap)-gap+2*pad;
-   const scale=Math.min(1,Math.sqrt(14e6/(width*height)));
+   // Keep START through END on one line, independent of the on-screen layout.
+   const cell=268,gap=8,pad=12,width=cards.length*(cell+gap)-gap+2*pad,height=cell+2*pad;
+   // Scale down only for unusually long projects saved by older versions.
+   const scale=Math.min(1,12000/width);
    const out=document.createElement('canvas');out.width=Math.ceil(width*scale);out.height=Math.ceil(height*scale);
    const ctx=out.getContext('2d');ctx.scale(scale,scale);
+   ctx.imageSmoothingQuality='high';
    cards.forEach((id,i)=>{
-    const im=decoded.get(id),x=pad+i%columns*(cell+gap),y=pad+Math.floor(i/columns)*(cell+gap);
+    const im=decoded.get(id),x=pad+i*(cell+gap),y=pad;
     ctx.drawImage(im,x+(cell-im.naturalWidth)/2,y+(cell-im.naturalHeight)/2);
    });
    const blob=await new Promise(resolve=>out.toBlob(resolve,'image/png'));
@@ -1376,7 +1379,7 @@ function update(){
   if(index===current){
    const tools=document.createElement('div');tools.className='card-piece-actions';
    const copy=cardAction('copy','Copy card',()=>{insert(id,index+1);seq.children[current]?.children[0]?.focus({preventScroll:true});});
-   copy.disabled=order.length>=300||isFlag(id)||id===END;
+   copy.disabled=order.length>=MAX_PROGRAM_CARDS||isFlag(id)||id===END;
    tools.append(copy,cardAction('delete','Delete card',()=>{removeCard(index);seq.children[Math.min(index,order.length-1)]?.children[0]?.focus({preventScroll:true});}));b.append(tools);
   }
   bindPlacedCardDrag(b,pick,c,index);
@@ -1391,19 +1394,26 @@ function commit(next,index){
  order=next;current=index;update();
 }
 function insert(id,to=order.length){
- if(!byId.has(id)||order.length>=300)return;
+ if(!byId.has(id))return;
+ const tooMany=length=>{
+  if(length<=MAX_PROGRAM_CARDS)return false;
+  report('Each program can contain up to 30 cards, including its start and end cards.');return true;
+ };
  const reason=restriction(id);if(reason){report(reason);return;}
  if(isFlag(id)){
   const first=order.find(isFlag);
   if(first&&first!==id){report('Use one start flag per program. Clear or remove the current flag first.');return;}
   const body=order.filter(c=>c!==id&&c!==END);
-  if(body.length>298)return;
+  if(tooMany(body.length+2))return;
   commit([id,...body,END],0);return;
  }
  if(id===END){
   if(order.at(-1)===END){current=order.length-1;update();return;}
-  const next=order.filter(c=>c!==END);next.push(END);commit(next,next.length-1);return;
+  const next=order.filter(c=>c!==END);next.push(END);
+  if(next.length>order.length&&tooMany(next.length))return;
+  commit(next,next.length-1);return;
  }
+ if(tooMany(order.length+1))return;
  const min=isFlag(order[0])?1:0,max=order.at(-1)===END?order.length-1:order.length;
  const index=Math.max(min,Math.min(max,to)),next=order.slice();
  next.splice(index,0,id);if(checkConditionPlacement(next))commit(next,index);
@@ -1595,8 +1605,9 @@ window.sammyCardProject={
   return {activeProgram,mode:cardActive?'card':'map',programs:Object.fromEntries(keys.map(key=>[key,[...(key===activeProgram?order:workspaces[key].order)]]))};
  },
  valid(state){
+  // Accept legacy saves without dropping cards, but do not allow adding past 30.
   return !!state&&keys.includes(state.activeProgram)&&['map','card'].includes(state.mode)&&
-   keys.every(key=>Array.isArray(state.programs?.[key])&&state.programs[key].length<=300&&
+   keys.every(key=>Array.isArray(state.programs?.[key])&&state.programs[key].length<=LEGACY_PROJECT_CARD_LIMIT&&
     state.programs[key].every(id=>typeof id==='string'&&byId.has(id)&&!restriction(id,key)));
  },
  restore(state){
